@@ -22,6 +22,8 @@ export type AgentCommandDeliveryStatus = {
   /** Free-form lowercase_snake reason from durable delivery or preflight validation. */
   reason?: string;
   resultCount?: number;
+  /** Platform message IDs the channel returned for the payloads that were sent. */
+  messageIds?: string[];
   sentBeforeError?: true;
   payloadOutcomes?: SerializedDurableMessagePayloadOutcome[];
 };
@@ -103,10 +105,18 @@ export function buildDeliveryResult(params: {
 
 type DurableSendResult = Awaited<ReturnType<typeof sendDurableMessageBatchCore>>;
 
+function platformMessageIdsFromReceipt(receipt: {
+  platformMessageIds?: readonly string[];
+}): string[] {
+  const ids = (receipt.platformMessageIds ?? []).filter((id) => id.trim().length > 0);
+  return [...new Set(ids)];
+}
+
 export function deliveryStatusFromDurableSend(send: DurableSendResult): AgentCommandDeliveryStatus {
   const payloadOutcomes = serializeDurableMessagePayloadOutcomes(send.payloadOutcomes, {
     includeHookEffect: true,
   });
+  const messageIds = "receipt" in send ? platformMessageIdsFromReceipt(send.receipt) : [];
   const status = {
     requested: true,
     attempted: true,
@@ -114,14 +124,16 @@ export function deliveryStatusFromDurableSend(send: DurableSendResult): AgentCom
   } as const;
   switch (send.status) {
     case "sent":
-    case "suppressed":
+    case "suppressed": {
       return {
         ...status,
         succeeded: true,
         ...(send.status === "suppressed" ? { reason: send.reason } : {}),
         resultCount: send.status === "sent" ? send.results.length : 0,
+        ...(messageIds.length > 0 ? { messageIds } : {}),
         ...(payloadOutcomes ? { payloadOutcomes } : {}),
       };
+    }
     case "partial_failed":
     case "failed":
       return {
@@ -130,7 +142,11 @@ export function deliveryStatusFromDurableSend(send: DurableSendResult): AgentCom
         error: true,
         errorMessage: formatErrorMessage(send.error),
         ...(send.status === "partial_failed"
-          ? { resultCount: send.results.length, sentBeforeError: true as const }
+          ? {
+              resultCount: send.results.length,
+              sentBeforeError: true as const,
+              ...(messageIds.length > 0 ? { messageIds } : {}),
+            }
           : send.stage
             ? { reason: send.stage }
             : {}),
